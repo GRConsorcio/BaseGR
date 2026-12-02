@@ -175,6 +175,14 @@
   .tf-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); font-weight: 700; }
   .tf-val { font-family: 'DM Mono', monospace; font-size: 1.1rem; color: var(--green-ink); font-weight: 700; }
 
+  /* 2/2 A CONFIRMAR */
+  tbody tr.row-pend, tbody tr.row-pend:hover { background: #FFF6D6; }
+  .badge-alerta { background: #FFE08A; color: #6B4A00; border: 1px solid #D9A400; margin-left: 6px; white-space: nowrap; }
+  .btn-ok-sm { background: #1E8E3E; color: #fff; border: 1px solid #176F31; white-space: nowrap; }
+  .tf-pend { margin-right: auto; font-size: 0.78rem; font-weight: 700; color: #8A5A00; }
+  .cc-pend { font-size: 0.72rem; font-weight: 700; color: #8A5A00; margin-top: 2px; }
+  .folder-pend { font-size: 0.68rem; font-weight: 700; color: #1C1508; background: #FFC933; border-radius: 10px; padding: 1px 6px; white-space: nowrap; }
+
   /* ADD FORM */
   .add-form-bar { background: var(--white); border: 1px solid var(--border); border-radius: 14px; padding: 22px 24px; box-shadow: 0 4px 20px var(--shadow); margin-bottom: 20px; }
   .add-form-bar h3 { font-family: 'Playfair Display', serif; font-size: 1rem; font-weight: 700; color: var(--text); margin-bottom: 16px; }
@@ -216,6 +224,8 @@
     thead { background: #2C2010 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     thead th { color: #E8CC7A !important; }
     tbody tr:hover { background: none !important; }
+    /* o recibo impresso só leva o que já foi confirmado */
+    tbody tr.row-pend, .tf-pend { display: none !important; }
   }
 </style>
 </head>
@@ -445,6 +455,7 @@
           </table>
           <div id="emptyRow" style="display:none;padding:32px;text-align:center;color:var(--muted);font-size:0.9rem;">Nenhum registro nesta pasta. Adicione o primeiro acima!</div>
           <div class="table-footer-row">
+            <span class="tf-pend" id="pendTotal"></span>
             <span class="tf-label">Total do período:</span>
             <span class="tf-val" id="filteredTotal">R$ 0,00</span>
           </div>
@@ -1020,10 +1031,55 @@
     save(); showHome();
   }
 
+  // ══════════════════════════════════════════
+  // REPASSE 1/2 → 2/2 (pedido do usuário): tudo que é 1/2 em novembro aparece em dezembro como 2/2,
+  // "a confirmar". A linha pendente é só calculada na tela — nada é gravado ao abrir, e o registro de
+  // novembro não muda. Só o botão verde cria o 2/2 de verdade. Não aparece pendência se o 2/2 já existe.
+  // ══════════════════════════════════════════
+  const PARC2_DE='2026-11', PARC2_PARA='2026-12';
+  const parc2Nome=s=>(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
+  // Comissão automática: usa o MESMO id que a Base GR/GRO usa pro 2/2 (…_0 → …_1), pra ela não lançar outro.
+  function parc2Id(r){ const m=/^(pag_.+)_0$/.exec(String(r.id)); return m?m[1]+'_1':'p2_'+r.id; }
+  function pendentes2de2(){
+    const ums=records.filter(r=>r.parc==='1/2'&&r.month<=PARC2_DE).sort((a,b)=>a.month.localeCompare(b.month));
+    const ids=new Set(records.map(r=>String(r.id)));
+    const resolvidos=new Set(), usados=new Set();
+    // 1) ligação direta: já confirmado, já lançado pela Base, ou apagado à mão
+    ums.forEach(u=>{
+      const d=records.find(x=>String(x.id)===parc2Id(u)||(x._origem!=null&&String(x._origem)===String(u.id)));
+      if(d){ resolvidos.add(u); usados.add(d); }
+      else if(removedAuto.includes(parc2Id(u))) resolvidos.add(u);
+    });
+    // 2) 2/2 lançado à mão: casa um pra um por consultor + cliente (primeiro com o mesmo crédito).
+    //    O 2/2 automático que pertence a outro 1/2 não entra aqui.
+    const livres=records.filter(r=>r.parc==='2/2'&&!usados.has(r)&&r._origem==null&&
+      !(/^pag_.+_1$/.test(String(r.id))&&ids.has(String(r.id).replace(/_1$/,'_0'))));
+    [true,false].forEach(exigeCredito=>ums.forEach(u=>{
+      if(resolvidos.has(u)) return;
+      const d=livres.find(x=>!usados.has(x)&&x.consultant===u.consultant&&parc2Nome(x.client)===parc2Nome(u.client)&&
+        x.month>=u.month&&(u.month===PARC2_DE||x.month<=PARC2_DE)&&
+        (!exigeCredito||Math.abs((+x.credit||0)-(+u.credit||0))<0.01));
+      if(d){ resolvidos.add(u); usados.add(d); }
+    }));
+    return ums.filter(u=>u.month===PARC2_DE&&!resolvidos.has(u))
+      .map(u=>({...u,id:parc2Id(u),month:PARC2_PARA,parc:'2/2',_origem:u.id}));
+  }
+  function confirmar2de2(id){
+    if(!pgrCarregado) return;
+    const p=pendentes2de2().find(x=>x.id===id);
+    if(p){
+      // _editado: a Base GR/GRO não sobrescreve nem muda o mês de um 2/2 confirmado aqui
+      records.push({...p,_confirmado:new Date().toISOString(),...(p._auto?{_editado:true}:{})});
+      save();
+    }
+    renderFolder();
+  }
+
   // HOME
   function renderHome() {
     const allVendors=[...new Set([...vendors,...records.map(r=>r.consultant)])].sort();
-    const months=[...new Set(records.map(r=>r.month))].sort().reverse();
+    const pend=pendentes2de2();
+    const months=[...new Set([...records,...pend].map(r=>r.month))].sort().reverse();
     const tabs=document.getElementById('homeMonthTabs');
     tabs.innerHTML=`<button class="mtab ${activeHomeMonthFilter===''?'active':''}" onclick="setHomeMonthFilter('')">Período Total</button>`+
       months.map(m=>`<button class="mtab ${activeHomeMonthFilter===m?'active':''}" onclick="setHomeMonthFilter('${m}')">${fmtMonth(m)}</button>`).join('');
@@ -1039,12 +1095,14 @@
     cards.innerHTML=allVendors.map(c=>{
       const recs=filtered.filter(r=>r.consultant===c);
       const tot=recs.reduce((s,r)=>s+r.commission,0);
+      const np=pend.filter(r=>r.consultant===c&&(!activeHomeMonthFilter||r.month===activeHomeMonthFilter)).length;
       return `<div class="consultant-card" onclick="openFolder('${c}')">
         <div class="cc-icon">${initials(c)}</div>
         <div>
           <div class="cc-name">${c}</div>
           <div class="cc-total">${fmt(tot)}</div>
           <div class="cc-count">${recs.length} registro${recs.length!==1?'s':''}</div>
+          ${np?`<div class="cc-pend">⚠️ ${np} 2/2 a confirmar</div>`:''}
         </div>
       </div>`;
     }).join('')||'<div style="color:var(--muted);font-size:0.9rem;padding:20px">Nenhum consultor. Clique em "Adicionar Vendedor".</div>';
@@ -1054,12 +1112,15 @@
   function renderSidebar() {
     const allVendors=[...new Set([...vendors,...records.map(r=>r.consultant)])].sort();
     const list=document.getElementById('folderList');
+    const pend=pendentes2de2();
     list.innerHTML=allVendors.map(c=>{
       const tot=records.filter(r=>r.consultant===c).reduce((s,r)=>s+r.commission,0);
+      const np=pend.filter(r=>r.consultant===c).length;
       return `<div class="folder ${activeConsultant===c?'active':''}" data-consultant="${c}" onclick="openFolder('${c}')">
         <div class="folder-tab">
           <span class="folder-icon">📁</span>
           <span class="folder-name">${c}</span>
+          ${np?`<span class="folder-pend" title="${np} 2/2 a confirmar">⚠ ${np}</span>`:''}
           <span class="folder-total">${fmt(tot)}</span>
         </div>
       </div>`;
@@ -1069,7 +1130,8 @@
   function renderFolder() {
     if(!activeConsultant) return;
     const allForC=records.filter(r=>r.consultant===activeConsultant);
-    const months=[...new Set(allForC.map(r=>r.month))].sort().reverse();
+    const pendC=pendentes2de2().filter(r=>r.consultant===activeConsultant).map(r=>({...r,_pendente:true}));
+    const months=[...new Set([...allForC,...pendC].map(r=>r.month))].sort().reverse();
     document.getElementById('fvName').textContent='📁 '+activeConsultant;
     const tot=allForC.reduce((s,r)=>s+r.commission,0);
     document.getElementById('fvSub').textContent=`${allForC.length} registro${allForC.length!==1?'s':''} · Total: ${fmt(tot)}`;
@@ -1081,29 +1143,34 @@
     // sort() é estável (ES2019+), então dentro do mesmo numerador a ordem original
     // (cronológica de inserção) é preservada.
     const parcNum=p=>parseInt((p||'').split('/')[0],10)||0;
-    const filtered=(activeMonthFilter?allForC.filter(r=>r.month===activeMonthFilter):allForC)
-      .slice().sort((a,b)=>parcNum(b.parc)-parcNum(a.parc));
+    const filtered=[...pendC,...allForC].filter(r=>!activeMonthFilter||r.month===activeMonthFilter)
+      .sort((a,b)=>parcNum(b.parc)-parcNum(a.parc));
     const tbody=document.getElementById('tableBody');
     const empty=document.getElementById('emptyRow');
     if(filtered.length===0){tbody.innerHTML='';empty.style.display='block';}
     else {
       empty.style.display='none';
       tbody.innerHTML=filtered.map((r,i)=>`
-        <tr>
+        <tr${r._pendente?' class="row-pend"':''}>
           <td style="color:var(--muted);font-size:0.75rem">${i+1}</td>
           <td style="font-size:0.75rem;color:var(--muted)">${fmtMonth(r.month)}</td>
           <td class="td-name">${r.client}</td>
-          <td><span class="badge badge-parc">${r.parc}</span></td>
+          <td style="white-space:nowrap"><span class="badge badge-parc">${r.parc}</span>${r._pendente?'<span class="badge badge-alerta" title="Veio do 1/2 de novembro — confirme">⚠️ a confirmar</span>':''}</td>
           <td>${fmt(r.credit)}</td>
           <td><span class="badge badge-perc">${parseFloat(r.perc).toFixed(2).replace('.',',')}%</span></td>
           <td class="td-comm">${fmt(r.commission)}</td>
-          <td><div class="actions">
-            <button class="btn-sm btn-edit-sm" onclick="editRecord('${r.id}')">✏️</button>
-            <button class="btn-sm btn-del-sm" onclick="deleteRecord('${r.id}')">🗑</button>
+          <td><div class="actions">${r._pendente
+            ?`<button class="btn-sm btn-ok-sm" onclick="confirmar2de2('${r.id}')">✓ Confirmar</button>`
+            :`<button class="btn-sm btn-edit-sm" onclick="editRecord('${r.id}')">✏️</button>
+            <button class="btn-sm btn-del-sm" onclick="deleteRecord('${r.id}')">🗑</button>`}
           </div></td>
         </tr>`).join('');
     }
-    document.getElementById('filteredTotal').textContent=fmt(filtered.reduce((s,r)=>s+r.commission,0));
+    // pendente não entra no total: só soma depois de confirmado
+    const aConfirmar=filtered.filter(r=>r._pendente);
+    document.getElementById('filteredTotal').textContent=fmt(filtered.filter(r=>!r._pendente).reduce((s,r)=>s+r.commission,0));
+    document.getElementById('pendTotal').textContent=aConfirmar.length
+      ?`⚠️ A confirmar (${aConfirmar.length}): ${fmt(aConfirmar.reduce((s,r)=>s+r.commission,0))} — fora do total`:'';
     renderSidebar(); renderHome();
   }
 
@@ -1144,9 +1211,11 @@
     document.getElementById('fClient').focus();calcPreview();
   }
   function deleteRecord(id){
-    if(!confirm('Remover este registro?'))return;
+    // 2/2 confirmado pelo botão verde: apagar só desfaz a confirmação (volta a "a confirmar")
+    const confirmado=records.find(r=>r.id==id)?._confirmado;
+    if(!confirm(confirmado?'Remover este 2/2 confirmado? Ele volta a aparecer como "a confirmar".':'Remover este registro?'))return;
     // comissão automática apagada à mão vai pra lista "apagadas" pra a Base não recriar sozinha
-    if(String(id).startsWith('pag_')&&!removedAuto.includes(String(id))) removedAuto.push(String(id));
+    if(!confirmado&&String(id).startsWith('pag_')&&!removedAuto.includes(String(id))) removedAuto.push(String(id));
     records=records.filter(r=>r.id!=id);save();renderFolder();
   }
 
