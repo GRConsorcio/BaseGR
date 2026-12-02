@@ -165,7 +165,7 @@
   .badge { display: inline-block; padding: 2px 9px; border-radius: 20px; font-size: 0.7rem; font-weight: 700; }
   .badge-parc { background: var(--gold-pale); color: var(--gold-dark); border: 1px solid var(--border); }
   .badge-perc { background: #EDF7ED; color: var(--green-ink); border: 1px solid #A8D5A2; }
-  .td-comm { color: var(--green-ink); font-weight: 700; }
+  .td-comm { color: var(--green-ink); font-weight: 700; white-space: nowrap; }
   .actions { display: flex; gap: 6px; }
   .btn-sm { border: none; border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 0.72rem; font-family: 'Lato', sans-serif; font-weight: 700; transition: opacity 0.15s; }
   .btn-edit-sm { background: var(--gold-pale); color: var(--gold-dark); border: 1px solid var(--border); }
@@ -177,8 +177,9 @@
 
   /* 2/2 A CONFIRMAR */
   tbody tr.row-pend, tbody tr.row-pend:hover { background: #FFF6D6; }
-  .badge-alerta { background: #FFE08A; color: #6B4A00; border: 1px solid #D9A400; margin-left: 6px; white-space: nowrap; }
+  .badge-alerta { display: block; width: max-content; margin-top: 4px; background: #FFE08A; color: #6B4A00; border: 1px solid #D9A400; white-space: nowrap; }
   .btn-ok-sm { background: #1E8E3E; color: #fff; border: 1px solid #176F31; white-space: nowrap; }
+  .btn-pend { white-space: nowrap; }
   .tf-pend { margin-right: auto; font-size: 0.78rem; font-weight: 700; color: #8A5A00; }
   .cc-pend { font-size: 0.72rem; font-weight: 700; color: #8A5A00; margin-top: 2px; }
   .folder-pend { font-size: 0.68rem; font-weight: 700; color: #1C1508; background: #FFC933; border-radius: 10px; padding: 1px 6px; white-space: nowrap; }
@@ -1035,20 +1036,29 @@
   // REPASSE 1/2 → 2/2 (pedido do usuário): tudo que é 1/2 em novembro aparece em dezembro como 2/2,
   // "a confirmar". A linha pendente é só calculada na tela — nada é gravado ao abrir, e o registro de
   // novembro não muda. Só o botão verde cria o 2/2 de verdade. Não aparece pendência se o 2/2 já existe.
+  // "Recusar" e "Próx. mês" ficam anotados em removed_auto ('recusar:ID' e 'adiar:ID:AAAA-MM'), a lista de
+  // textos que já é sincronizada e que abas antigas e a Base GR/GRO preservam.
   // ══════════════════════════════════════════
   const PARC2_DE='2026-11', PARC2_PARA='2026-12';
   const parc2Nome=s=>(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
   // Comissão automática: usa o MESMO id que a Base GR/GRO usa pro 2/2 (…_0 → …_1), pra ela não lançar outro.
   function parc2Id(r){ const m=/^(pag_.+)_0$/.exec(String(r.id)); return m?m[1]+'_1':'p2_'+r.id; }
+  function mesSeguinte(m){ const [y,mo]=m.split('-').map(Number); return mo===12?(y+1)+'-01':y+'-'+String(mo+1).padStart(2,'0'); }
+  // Mês em que a pendência aparece: dezembro, ou o mais adiante pra onde ela foi mandada.
+  function mesDaPendencia(id){
+    const pre='adiar:'+id+':';
+    return removedAuto.filter(x=>String(x).startsWith(pre)).map(x=>x.slice(pre.length))
+      .reduce((a,b)=>b>a?b:a,PARC2_PARA);
+  }
   function pendentes2de2(){
     const ums=records.filter(r=>r.parc==='1/2'&&r.month<=PARC2_DE).sort((a,b)=>a.month.localeCompare(b.month));
     const ids=new Set(records.map(r=>String(r.id)));
     const resolvidos=new Set(), usados=new Set();
-    // 1) ligação direta: já confirmado, já lançado pela Base, ou apagado à mão
+    // 1) ligação direta: já confirmado, já lançado pela Base, recusado ou apagado à mão
     ums.forEach(u=>{
       const d=records.find(x=>String(x.id)===parc2Id(u)||(x._origem!=null&&String(x._origem)===String(u.id)));
       if(d){ resolvidos.add(u); usados.add(d); }
-      else if(removedAuto.includes(parc2Id(u))) resolvidos.add(u);
+      else if(removedAuto.includes(parc2Id(u))||removedAuto.includes('recusar:'+parc2Id(u))) resolvidos.add(u);
     });
     // 2) 2/2 lançado à mão: casa um pra um por consultor + cliente (primeiro com o mesmo crédito).
     //    O 2/2 automático que pertence a outro 1/2 não entra aqui.
@@ -1062,7 +1072,30 @@
       if(d){ resolvidos.add(u); usados.add(d); }
     }));
     return ums.filter(u=>u.month===PARC2_DE&&!resolvidos.has(u))
-      .map(u=>({...u,id:parc2Id(u),month:PARC2_PARA,parc:'2/2',_origem:u.id}));
+      .map(u=>({...u,id:parc2Id(u),month:mesDaPendencia(parc2Id(u)),parc:'2/2',_origem:u.id}));
+  }
+  function recusar2de2(id){
+    if(!pgrCarregado) return;
+    const p=pendentes2de2().find(x=>x.id===id);
+    if(p){
+      if(!confirm(`Recusar o 2/2 de "${p.client}" (${fmt(p.commission)})?\nEle não volta a aparecer.`)) return;
+      removedAuto.push('recusar:'+id);
+      // automática: o id puro também, pra a Base GR/GRO não lançar esse 2/2 depois
+      if(p._auto) removedAuto.push(id);
+      save();
+    }
+    renderFolder();
+  }
+  function adiar2de2(id){
+    if(!pgrCarregado) return;
+    const p=pendentes2de2().find(x=>x.id===id);
+    if(p){
+      const novo=mesSeguinte(p.month);
+      if(!confirm(`Mandar o 2/2 de "${p.client}" para ${fmtMonth(novo)}?\nEle continua "a confirmar" lá.`)) return;
+      removedAuto.push('adiar:'+id+':'+novo);
+      save();
+    }
+    renderFolder();
   }
   function confirmar2de2(id){
     if(!pgrCarregado) return;
@@ -1150,17 +1183,21 @@
     if(filtered.length===0){tbody.innerHTML='';empty.style.display='block';}
     else {
       empty.style.display='none';
-      tbody.innerHTML=filtered.map((r,i)=>`
+      // pendente não é numerado: na impressão ele some e a contagem não pode ficar com buraco
+      let num=0;
+      tbody.innerHTML=filtered.map(r=>`
         <tr${r._pendente?' class="row-pend"':''}>
-          <td style="color:var(--muted);font-size:0.75rem">${i+1}</td>
+          <td style="color:var(--muted);font-size:0.75rem">${r._pendente?'—':++num}</td>
           <td style="font-size:0.75rem;color:var(--muted)">${fmtMonth(r.month)}</td>
           <td class="td-name">${r.client}</td>
-          <td style="white-space:nowrap"><span class="badge badge-parc">${r.parc}</span>${r._pendente?'<span class="badge badge-alerta" title="Veio do 1/2 de novembro — confirme">⚠️ a confirmar</span>':''}</td>
-          <td>${fmt(r.credit)}</td>
+          <td><span class="badge badge-parc">${r.parc}</span>${r._pendente?'<span class="badge badge-alerta" title="Veio do 1/2 de novembro — confirme">⚠️ a confirmar</span>':''}</td>
+          <td style="white-space:nowrap">${fmt(r.credit)}</td>
           <td><span class="badge badge-perc">${parseFloat(r.perc).toFixed(2).replace('.',',')}%</span></td>
           <td class="td-comm">${fmt(r.commission)}</td>
           <td><div class="actions">${r._pendente
-            ?`<button class="btn-sm btn-ok-sm" onclick="confirmar2de2('${r.id}')">✓ Confirmar</button>`
+            ?`<button class="btn-sm btn-ok-sm" onclick="confirmar2de2('${r.id}')">✓ Confirmar</button>
+            <button class="btn-sm btn-del-sm btn-pend" onclick="recusar2de2('${r.id}')">✕ Recusar</button>
+            <button class="btn-sm btn-edit-sm btn-pend" onclick="adiar2de2('${r.id}')">➜ Próx. mês</button>`
             :`<button class="btn-sm btn-edit-sm" onclick="editRecord('${r.id}')">✏️</button>
             <button class="btn-sm btn-del-sm" onclick="deleteRecord('${r.id}')">🗑</button>`}
           </div></td>
